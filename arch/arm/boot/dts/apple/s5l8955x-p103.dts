@@ -161,3 +161,34 @@
 	};
 };
 
+/*
+ * Bluetooth: the BCM4334's Bluetooth half on UART3 (ADT uart3/bluetooth,
+ * "bluetooth,n88", transport-speed 3000000).  ADT uart3 function-tx 0x0c00
+ * and function-rts 0x0c02: TX 96, RX 97, RTS 98, CTS 99.
+ * function-power_enable = D2018 GPIO 2; function-bt_wake = SoC GPIO 5.
+ * Patchram "BCM4334B1 37.4 MHz Randall Murata" -> brcm/BCM4334B0.hcd.
+ */
+&gpio {
+	uart3_pins: uart3-pins {
+		pins = "gpio96", "gpio97", "gpio98", "gpio99";
+		function = "periph";
+	};
+};
+
+&uart3_ps {
+	status = "okay";
+};
+
+&uart3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&uart3_pins>;
+	status = "okay";
+
+	bluetooth {
+		compatible = "brcm,bcm4334-bt";
+		shutdown-gpios = <&pmu 2 0>;
+		device-wakeup-gpios = <&gpio 5 0>;
+		max-speed = <1500000>;
+	};
+};
+

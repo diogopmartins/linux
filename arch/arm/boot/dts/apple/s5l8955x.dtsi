@@ -344,6 +344,30 @@
 		};
 
 		/*
+		 * ADT /arm-io/uart3: "uart-1,samsung" at 0x2800000, IRQ 24,
+		 * clock-gates 0x22 = power state 0x41 (0xf101104), the A6's.
+		 * iBoot leaves the gate on.  Its board device is the Bluetooth.
+		 */
+		uart3_ps: uart3-ps@f101104 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf101104 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "uart3_ps";
+			status = "disabled";
+		};
+
+		uart3: serial@2800000 {
+			compatible = "apple,s5l8940x-uart", "apple,s5l-uart",
+				     "samsung,s3c6400-uart";
+			reg = <0x2800000 0x1000>;
+			interrupts = <24>;
+			clocks = <&uart3_ps>, <&refclk24mhz>;
+			clock-names = "uart", "clk_uart_baud0";
+			status = "disabled";
+		};
+
+		/*
 		 * ADT /arm-io/uart6: uart-1,samsung, IRQ 27, boot-console.  Not
 		 * reachable through the Lightning connector without an accessory,
 		 * so off; the console is the USB gadget.
