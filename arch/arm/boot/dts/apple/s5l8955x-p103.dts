@@ -121,3 +121,30 @@
 	};
 };
 
+/*
+ * Wi-Fi: a BCM4334 B1 (ADT wlan "randall", iOS wifi/4334b1) on HSIC port 2
+ * of EHCI.  Its REG_ON is the D2018's GPIO 3 (ADT function-device_reset);
+ * the PHY switches it on with the host side.  No firmware in this tree; the
+ * chip's boot ROM enumerates without one.
+ */
+/ {
+	wlan_reg_on: regulator-wlan-reg-on {
+		compatible = "regulator-fixed";
+		regulator-name = "wlan-reg-on";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpio = <&pmu 3 0>;
+		enable-active-high;
+		startup-delay-us = <100000>;
+	};
+};
+
+&otgphy {
+	hsic-supply = <&wlan_reg_on>;
+};
+
+&ehci {
+	apple,hsic-ports = <0x2>;
+	status = "okay";
+};
+

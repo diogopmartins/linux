@@ -352,6 +352,25 @@
 		};
 
 		/*
+		 * ADT usb-complex/usb-ehci0: "usb-ehci,s5l8955x", "usb-ehci,s5l8950x"
+		 * at 0x6400000, IRQ 12, the A6's.  Its HSIC port 2 holds the Wi-Fi
+		 * (ADT wlan: phy-port 2, port-type 3); the OTG PHY's second output
+		 * powers the host side.  Disabled: a board enables it with its
+		 * Wi-Fi's REG_ON as the PHY's hsic-supply.
+		 */
+		ehci: usb@6400000 {
+			compatible = "apple,s5l8955x-ehci", "apple,s5l8950x-ehci",
+				     "apple,s5l8940x-ehci", "generic-ehci";
+			reg = <0x6400000 0x10000>;
+			interrupts = <12>;
+			phys = <&otgphy 1>;
+			phy-names = "usb";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		/*
 		 * ADT /arm-io/usb-complex/usb-device: usb-device,s5l8955x ...
 		 * s5l8900x, IRQ 11, num-of-eps 14, fifo-depth 0x820, as the A5's.
 		 */
