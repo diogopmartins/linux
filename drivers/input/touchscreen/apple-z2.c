@@ -129,6 +129,7 @@ struct hx_touch_data {
     u8 scan_start[4];
     bool powered;
     bool removed;
+    bool z2_gen1;		/* in-kernel Z2 (GEN_1) boot from firmware-name */
     u32 generation;
     int misc_dev_inuse;
     int ready;
@@ -1376,6 +1377,299 @@ static int hx_touch_n1_boot(struct hx_touch_data *hxt, const u8 *packet,
 	return hx_touch_n1_start_scan(hxt);
 }
 
+/*
+ * Z2 "GEN_1" boot in the kernel: the Z2 digitizers whose .mtprops carries one
+ * "Constructed Firmware" data blob (the iPad 3's J1 and the iPad 4's P103).
+ * Ported from Corellium's hx-touchd (projectsandcastle, hx-touchd/hx-touchd.c
+ * bootload(), read_report(), write_report(), and hx-touchd/mtfw/mtfw.c's
+ * GEN_1 list; GPL-2.0-or-later, Copyright (C) 2020 Corellium LLC), which runs
+ * the same sequence from userspace through /dev/hx-touch.
+ */
+#define Z2_CMD_LAST		0xe1
+#define Z2_REP_INFO		0xe3
+#define Z2_CTRL_WRITE_SHORT	0xe4
+#define Z2_CTRL_READ_SHORT	0xe6
+#define Z2_CTRL_READ_LONG	0xe7
+#define Z2_WAKE_CMD		0xee
+#define Z2_GEN1_CAL_LEN		0x400	/* ADT multi-touch-calibration: syscfg/MtCl/0x400 */
+
+static u32 hx_z2_sum(const u8 *p, size_t n)
+{
+	u32 sum = 0;
+
+	while (n--)
+		sum += *p++;
+	return sum;
+}
+
+/* One chip-select window that may exceed the buffers: hx-touchd's write()s
+ * of up to MAX_DATA_CHUNK, CS held across them. */
+static int hx_z2_send(struct hx_touch_data *hxt, const u8 *data, size_t len)
+{
+	struct spi_transfer xfer = { };
+	size_t chunk;
+	int ret, cs_ret;
+
+	ret = gpiod_direction_output(hxt->gpiod_cs, 0);
+	if (ret)
+		return ret;
+	usleep_range(1000, 1200);
+	while (len) {
+		chunk = min_t(size_t, len, MAX_DATA_CHUNK);
+		memcpy(hxt->tx_data, data, chunk);
+		xfer.tx_buf = hxt->tx_data;
+		xfer.rx_buf = hxt->rx_data;
+		xfer.len = chunk;
+		ret = spi_sync_transfer(hxt->spi, &xfer, 1);
+		if (ret)
+			break;
+		data += chunk;
+		len -= chunk;
+	}
+	cs_ret = gpiod_direction_output(hxt->gpiod_cs, 1);
+	return ret ?: cs_ret;
+}
+
+/* MTFW_WRITE, and MTFW_WRITE_ACK with its 1a a1 window. */
+static int hx_z2_write(struct hx_touch_data *hxt, const u8 *data, size_t len, bool ack)
+{
+	static const u8 ack_cmd[] = { 0x1a, 0xa1 };
+	int ret;
+
+	ret = hx_z2_send(hxt, data, len);
+	if (ret || !ack)
+		return ret;
+	return hx_touch_boot_cmd(hxt, ack_cmd, sizeof(ack_cmd));
+}
+
+/* mtfw_item_add_regwr(): 1e 33, address, mask, value, sum. */
+static int hx_z2_regwr(struct hx_touch_data *hxt, u32 addr, u32 mask, u32 val)
+{
+	u8 buf[16];
+
+	put_unaligned_be16(0x1e33, buf);
+	hx_touch_hbpp_put32(buf + 2, addr);
+	hx_touch_hbpp_put32(buf + 6, mask);
+	hx_touch_hbpp_put32(buf + 10, val);
+	put_unaligned_be16(hx_z2_sum(buf + 2, 12), buf + 14);
+	return hx_z2_write(hxt, buf, sizeof(buf), true);
+}
+
+/* mtfw_item_add_calload(): header, halfword-swapped data, sum. */
+static int hx_z2_calload(struct hx_touch_data *hxt, u32 addr, const u8 *data, size_t len)
+{
+	size_t padded = (len + 3) & ~3, i;
+	u8 *buf;
+	int ret;
+
+	buf = kzalloc(16 + padded, GFP_KERNEL);
+	if (!buf)
+		return -ENOMEM;
+	hx_touch_hbpp_put32(buf, 0x300118e1);
+	put_unaligned_be16((len + 3) >> 2, buf + 4);
+	hx_touch_hbpp_put32(buf + 6, addr);
+	put_unaligned_be16(hx_z2_sum(buf + 4, 6), buf + 10);
+	for (i = 0; i < len; i++)
+		buf[12 + (i ^ 1)] = data[i];
+	hx_touch_hbpp_put32(buf + 12 + padded, hx_z2_sum(data, len));
+	ret = hx_z2_write(hxt, buf, 16 + padded, true);
+	kfree(buf);
+	return ret;
+}
+
+/* send_z2(): a 16-byte command with its little-endian sum in [14..15]. */
+static int hx_z2_cmd(struct hx_touch_data *hxt, u8 *cmd, u8 *rsp)
+{
+	int ret;
+
+	put_unaligned_le16(hx_z2_sum(cmd, 14), cmd + 14);
+	memcpy(hxt->tx_data, cmd, 16);
+	ret = hx_touch_xfer(hxt, hxt->tx_data, hxt->rx_data, 16);
+	if (!ret && rsp)
+		memcpy(rsp, hxt->rx_data, 16);
+	return ret;
+}
+
+static int hx_z2_read_report(struct hx_touch_data *hxt, u8 rpt, u8 *out, unsigned int *plen)
+{
+	u8 cmd[16] = { Z2_REP_INFO, rpt }, rsp[16];
+	unsigned int len, rlen;
+	u8 *pbuf;
+	int ret;
+
+	ret = hx_z2_cmd(hxt, cmd, NULL);
+	if (!ret)
+		ret = hx_z2_cmd(hxt, cmd, rsp);
+	if (ret)
+		return ret;
+	if (rsp[2])
+		return -EOPNOTSUPP;
+	len = get_unaligned_le16(rsp + 3);
+	rlen = min(len, *plen);
+	*plen = len;
+	if (rlen <= 11) {
+		cmd[0] = Z2_CTRL_READ_SHORT;
+		ret = hx_z2_cmd(hxt, cmd, NULL);
+		if (ret)
+			return ret;
+		memset(cmd, 0, sizeof(cmd));
+		cmd[0] = Z2_CMD_LAST;
+		ret = hx_z2_cmd(hxt, cmd, rsp);
+		if (!ret)
+			memcpy(out, rsp + 3, rlen);
+		return ret;
+	}
+	cmd[0] = Z2_CTRL_READ_LONG;
+	put_unaligned_le16(rlen, cmd + 3);
+	ret = hx_z2_cmd(hxt, cmd, NULL);
+	if (ret)
+		return ret;
+	pbuf = kzalloc(rlen + 5, GFP_KERNEL);
+	if (!pbuf)
+		return -ENOMEM;
+	/* GEN_1 */
+	pbuf[0] = Z2_CTRL_READ_LONG;
+	pbuf[1] = rpt;
+	pbuf[2] = 1;
+	put_unaligned_le16(rlen, pbuf + 3);
+	put_unaligned_le16(hx_z2_sum(pbuf, rlen + 3), pbuf + rlen + 3);
+	memcpy(hxt->tx_data, pbuf, rlen + 5);
+	ret = hx_touch_xfer(hxt, hxt->tx_data, hxt->rx_data, rlen + 5);
+	if (!ret)
+		memcpy(out, hxt->rx_data + 3, rlen);
+	kfree(pbuf);
+	return ret;
+}
+
+static int hx_z2_write_report(struct hx_touch_data *hxt, u8 rpt, const u8 *data, unsigned int len)
+{
+	u8 cmd[16] = { Z2_CTRL_WRITE_SHORT, rpt, len };
+	int ret;
+
+	memcpy(cmd + 3, data, len);
+	ret = hx_z2_cmd(hxt, cmd, NULL);
+	if (ret)
+		return ret;
+	memset(cmd, 0, sizeof(cmd));
+	cmd[0] = Z2_CMD_LAST;
+	return hx_z2_cmd(hxt, cmd, NULL);
+}
+
+static int hx_z2_gen1_bootload(struct hx_touch_data *hxt, const u8 *packet, size_t len,
+			       const u8 *cal, size_t cal_len)
+{
+	static const u8 hbpp_check[] = {
+		0x1a, 0xa1, 0x18, 0xe1, 0x18, 0xe1, 0x18, 0xe1,
+		0x18, 0xe1, 0x18, 0xe1, 0x18, 0xe1, 0x18, 0xe1,
+	};
+	static const u8 enter[] = { 0x19, 0xc1 };
+	static const u8 start[] = { 0x1f, 0x01 };
+	static const u8 go[] = { 0x1d, 0x53, 0x34, 0x00, 0x10, 0x00,
+				 0x00, 0x01, 0x00, 0x00, 0x00, 0x45 };
+	int i, ret;
+
+	/* bootload(): reset, 4 idle bytes, reset again and wait for ATTN, 4 bytes
+	 * in a CS window. */
+	ret = hx_touch_reset(hxt);
+	if (ret)
+		return ret;
+	memset(hxt->tx_data, 0, 4);
+	ret = spi_write(hxt->spi, hxt->tx_data, 4);
+	if (ret)
+		return ret;
+	usleep_range(1000, 1200);
+	reinit_completion(&hxt->irq_done);
+	ret = hx_touch_reset(hxt);
+	if (ret)
+		return ret;
+	hx_touch_wait_attn(hxt, 500);
+	memset(hxt->tx_data, 0, 4);
+	ret = hx_touch_xfer(hxt, hxt->tx_data, hxt->rx_data, 4);
+	if (ret)
+		return ret;
+
+	/* mtfw.c GEN_1 */
+	ret = hx_z2_write(hxt, enter, sizeof(enter), false);
+	for (i = 0; !ret && i < 3; i++)
+		ret = hx_z2_write(hxt, hbpp_check, sizeof(hbpp_check), false);
+	if (!ret)
+		ret = hx_z2_calload(hxt, 0x10009000, cal, cal_len);
+	if (!ret)
+		ret = hx_z2_write(hxt, packet, len, true);
+	if (!ret)
+		ret = hx_z2_regwr(hxt, 0x10003060, ~0u, 6099);
+	if (!ret)
+		ret = hx_z2_regwr(hxt, 0x1000305c, ~0u, 2);
+	if (!ret)
+		ret = hx_z2_regwr(hxt, 0x10003058, ~0u, 6);
+	if (!ret)
+		ret = hx_z2_regwr(hxt, 0x10003000, ~0u, 3);
+	if (!ret)
+		ret = hx_z2_regwr(hxt, 0x10003518, ~0u, 1);
+	if (!ret)
+		ret = hx_z2_write(hxt, start, sizeof(start), true);
+	if (!ret)
+		ret = hx_z2_write(hxt, go, sizeof(go), false);
+	if (ret)
+		return ret;
+	msleep(50);
+	return 0;
+}
+
+static int hx_z2_gen1_boot(struct hx_touch_data *hxt, const u8 *packet, size_t len,
+			   const u8 *cal, size_t cal_len)
+{
+	u8 wake[16] = { Z2_WAKE_CMD }, d9[16];
+	unsigned int dlen;
+	int tries, ret = -EIO;
+
+	for (tries = 0; tries < 4; tries++) {
+		ret = hx_z2_gen1_bootload(hxt, packet, len, cal, cal_len);
+		if (ret)
+			return ret;
+		hx_z2_cmd(hxt, wake, NULL);
+		dlen = sizeof(d9);
+		ret = hx_z2_read_report(hxt, 0xd9, d9, &dlen);
+		if (!ret)
+			break;
+		dev_warn(&hxt->spi->dev, "Z2: no report d9 (%pe), try %d\n", ERR_PTR(ret), tries + 1);
+		msleep(1000);
+	}
+	if (ret)
+		return ret;
+
+	mutex_lock(&hxt->mutex);
+	hxt->metrics.left = (s16)get_unaligned_le16(d9 + 8);
+	hxt->metrics.right = (s16)get_unaligned_le16(d9 + 12);
+	hxt->metrics.top = (s16)get_unaligned_le16(d9 + 14);
+	hxt->metrics.bottom = (s16)get_unaligned_le16(d9 + 10);
+	if (hxt->metrics.left == hxt->metrics.right) {
+		hxt->metrics.left = 0;
+		hxt->metrics.right = 10000;
+	}
+	if (hxt->metrics.top == hxt->metrics.bottom) {
+		hxt->metrics.top = 0;
+		hxt->metrics.bottom = 10000;
+	}
+	mutex_unlock(&hxt->mutex);
+	dev_info(&hxt->spi->dev, "Z2: report d9 %16ph: x %d..%d y %d..%d\n", d9,
+		 hxt->metrics.left, hxt->metrics.right, hxt->metrics.top, hxt->metrics.bottom);
+
+	ret = hx_z2_write_report(hxt, 0x9d, (const u8 *)"\x01\x00\x00\x00\x00\x00\x00\x00", 8);
+	if (!ret)
+		ret = hx_z2_write_report(hxt, 0xbf, (const u8 *)"\x9d\x81\x09\x00", 4);
+	if (!ret)
+		ret = hx_z2_write_report(hxt, 0xaf, (const u8 *)"\x00", 1);
+	if (ret)
+		return ret;
+
+	/* HXT_IOC_READY */
+	gpiod_direction_output(hxt->gpiod_cs, 1);
+	if (hxt->gpiod_dl)
+		gpiod_direction_output(hxt->gpiod_dl, 0);
+	return 0;
+}
+
 static void hx_touch_boot_work(struct work_struct *work)
 {
 	struct hx_touch_data *hxt = container_of(to_delayed_work(work), struct hx_touch_data, boot_work);
@@ -1412,6 +1706,47 @@ static void hx_touch_boot_work(struct work_struct *work)
 	if (len < 0) {
 		dev_err(dev, "invalid %s: %pe\n", hxt->firmware_name, ERR_PTR(len));
 		return;
+	}
+
+	if (hxt->z2_gen1) {
+		const struct firmware *mtcal = NULL;
+		u8 *blank = NULL;
+
+		/* The unit's MtCl if a file carries it, else zeros: the firmware
+		 * starts, the touch positions may be off. */
+		firmware_request_nowarn(&mtcal, HXT_CALIBRATION_FW, dev);
+		if (mtcal && mtcal->size != Z2_GEN1_CAL_LEN) {
+			dev_err(dev, "%s is %zu bytes, not %u\n", HXT_CALIBRATION_FW,
+				mtcal->size, Z2_GEN1_CAL_LEN);
+			release_firmware(mtcal);
+			mtcal = NULL;
+		}
+		if (!mtcal) {
+			blank = kzalloc(Z2_GEN1_CAL_LEN, GFP_KERNEL);
+			if (!blank) {
+				ret = -ENOMEM;
+				goto free_packet;
+			}
+			dev_warn(dev, "Z2: no %s; booting with a blank calibration\n",
+				 HXT_CALIBRATION_FW);
+		}
+		ret = hx_touch_power_on(hxt);
+		if (!ret) {
+			ret = hx_z2_gen1_boot(hxt, packet, len,
+					      mtcal ? mtcal->data : blank, Z2_GEN1_CAL_LEN);
+			if (ret)
+				hx_touch_power_off(hxt);
+		}
+		release_firmware(mtcal);
+		kfree(blank);
+		if (!ret) {
+			mutex_lock(&hxt->mutex);
+			hxt->ready = 1;
+			hx_touch_read_all_reports(hxt);
+			mutex_unlock(&hxt->mutex);
+			dev_info(dev, "touch controller ready\n");
+		}
+		goto free_packet;
 	}
 
 	ret = firmware_request_nowarn(&cal, HXT_CALIBRATION_FW, dev);
@@ -1542,6 +1877,10 @@ static int hx_touch_spi_probe(struct spi_device *spi)
             of_property_read_u8_array(np, "apple,scan-start-report", hxt->scan_start,
                                       sizeof(hxt->scan_start)))
             return dev_err_probe(&spi->dev, -EINVAL, "missing N1 boot parameters\n");
+    } else if (!of_property_read_string(spi->dev.of_node, "firmware-name",
+                                        &hxt->firmware_name)) {
+        /* A Z2 GEN_1 digitizer the kernel boots itself (no hx-touchd). */
+        hxt->z2_gen1 = true;
     }
 
     hxt->regu_hv = devm_regulator_get(&spi->dev, "hv");
