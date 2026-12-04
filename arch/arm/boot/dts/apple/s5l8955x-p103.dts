@@ -86,6 +86,33 @@
 		reg = <0x3c>;
 		gpio-controller;
 		#gpio-cells = <2>;
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		/*
+		 * The touch digitizer's supplies (ADT spi3/multi-touch).
+		 * function-power_ldo 0x200 = LDO 0: AppleD2018PMU's LDO table
+		 * (iOS 10.2.1, 0x8095aec4) gives voltage register 0x34 and enable
+		 * register 0x24 bit 0x80; the voltage stays iBoot's.
+		 */
+		touch_ldo: touch_ldo@24 {
+			compatible = "apple,pmu-pwrsw";
+			reg = <0x24>;
+			mask = <0x80>;
+			enable = <0x80>;
+		};
+
+		/*
+		 * function-clock_enable = PMU GPIO 0, register 0x68: the PMU's
+		 * 32 kHz clock out on the pin, mode bit 0x40, as on the iPad 3's
+		 * D1974 (0x64).  Boots as 0x11.
+		 */
+		touch_clk_en: touch_clk_en@68 {
+			compatible = "apple,pmu-pwrsw";
+			reg = <0x68>;
+			mask = <0x40>;
+			enable = <0x40>;
+		};
 	};
 };
 
@@ -189,6 +216,40 @@
 		shutdown-gpios = <&pmu 2 0>;
 		device-wakeup-gpios = <&gpio 5 0>;
 		max-speed = <1500000>;
+	};
+};
+
+/*
+ * Touch: ADT spi3/multi-touch "multi-touch,j1", the iPad 3's Z2 family.
+ * GPIOs are (port << 8) | pin: reset 0x1c07 = 231, enable_cs 0x1c03 = 227,
+ * enable_download 0x1c06 = 230 (active-low on the iPad 3), ATTN 0xcb = 203.
+ * apple-z2 boots its GEN_1 firmware from P103.mtprops itself; the unit's
+ * calibration (syscfg MtCl) comes from mtcal.bin when present.  The clock is
+ * a stand-in the driver insists on; the real 32 kHz is touch_clk_en.
+ */
+&spi3_ps {
+	status = "okay";
+};
+
+&spi3 {
+	status = "okay";
+
+	touch@0 {
+		compatible = "apple,z2-multitouch";
+		reg = <0>;
+		spi-max-frequency = <5000000>;
+		hv-supply = <&touch_ldo>;
+		core-supply = <&touch_ldo>;
+		pmuclk-supply = <&touch_clk_en>;
+		reset-gpios = <&gpio 231 0>;
+		cs-gpios = <&gpio 227 0>;
+		irq-gpios = <&gpio 203 1>;
+		download-gpios = <&gpio 230 1>;
+		firmware-name = "P103.mtprops";
+		/* Z2F13's calibration slot, as iOS 9 loads it on the iPad 3 (J1). */
+		apple,calibration-address = <0x1000c000>;
+		touchscreen-inverted-y;
+		clocks = <&refclk24mhz>;
 	};
 };
 

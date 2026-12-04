@@ -344,6 +344,30 @@
 		};
 
 		/*
+		 * ADT /arm-io/spi3: "spi-1,samsung" at 0x2300000, IRQ 31,
+		 * clock-gates 0x1d = power state 0x3c (0xf1010f0), off as iBoot
+		 * leaves it.  Its board device is the touch digitizer.
+		 */
+		spi3_ps: spi3-ps@f1010f0 {
+			compatible = "apple,s5l8940x-pmgr-clk-gate";
+			#clock-cells = <0>;
+			reg = <0xf1010f0 0x4>;
+			clocks = <&refclk24mhz>;
+			clock-output-names = "spi3_ps";
+			status = "disabled";
+		};
+
+		spi3: spi@2300000 {
+			compatible = "apple,s5l8955x-spi", "apple,s5l8940x-spi";
+			reg = <0x2300000 0x1000>;
+			interrupts = <31>;
+			clocks = <&spi3_ps>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+			status = "disabled";
+		};
+
+		/*
 		 * ADT /arm-io/uart3: "uart-1,samsung" at 0x2800000, IRQ 24,
 		 * clock-gates 0x22 = power state 0x41 (0xf101104), the A6's.
 		 * iBoot leaves the gate on.  Its board device is the Bluetooth.
