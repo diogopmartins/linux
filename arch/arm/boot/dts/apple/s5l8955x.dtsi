@@ -324,6 +324,26 @@
 		};
 
 		/*
+		 * GPIO / pinctrl (ADT /arm-io/gpio: "gpio,s5l8955x", "gpio,s5l8950x",
+		 * "gpio,s5l8930x"), the A6's block at the same address and IRQ, with
+		 * 31 ports (#gpio-ports 0x1f) = 248 pins.  Pins are port * 8 + pin
+		 * from the ADT's (port << 8) | pin.
+		 */
+		gpio: gpio@fa00000 {
+			compatible = "apple,s5l8955x-gpio", "apple,s5l8950x-gpio",
+				     "apple,s5l8940x-gpio";
+			reg = <0xfa00000 0x1000>;
+			interrupts = <119>;
+			gpio-controller;
+			#gpio-cells = <2>;
+			interrupt-controller;
+			#interrupt-cells = <2>;
+			#address-cells = <0>;
+			pin-count = <248>;
+			status = "okay";
+		};
+
+		/*
 		 * ADT /arm-io/uart6: uart-1,samsung, IRQ 27, boot-console.  Not
 		 * reachable through the Lightning connector without an accessory,
 		 * so off; the console is the USB gadget.

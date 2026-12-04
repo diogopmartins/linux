@@ -146,5 +146,18 @@
 &ehci {
 	apple,hsic-ports = <0x2>;
 	status = "okay";
+
+	/*
+	 * The BCM4334 as its boot ROM and firmware enumerate.  Its out-of-band
+	 * lines (ADT wlan): function-host_ready 0x0103 = GPIO 11,
+	 * function-device_ready 0x1804 = GPIO 196 (also its interrupt, 0xc4).
+	 * brcmfmac raises HOST_READY before and after the firmware starts.
+	 */
+	wifi@2 {
+		compatible = "usba5c,bd1a", "brcm,bcm4329-fmac";
+		reg = <2>;
+		apple,host-ready-gpios = <&gpio 11 0>;
+		apple,device-ready-gpios = <&gpio 196 0>;
+	};
 };
 
