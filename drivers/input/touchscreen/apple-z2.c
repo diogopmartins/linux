@@ -1568,6 +1568,13 @@ static int hx_z2_gen1_bootload(struct hx_touch_data *hxt, const u8 *packet, size
 				 0x00, 0x01, 0x00, 0x00, 0x00, 0x45 };
 	int i, ret;
 
+	/* The Z2F13 bootloader (iPad 3, iPad 4) only enters HBPP with
+	 * enable_download asserted around reset and held through the load
+	 * (Project Cascadia, j1-a5x.md: driven high or left alone, it never
+	 * does).  hx-touchd's devices did not need it.  Released at READY. */
+	if (hxt->gpiod_dl)
+		gpiod_direction_output(hxt->gpiod_dl, 1);
+
 	/* bootload(): reset, 4 idle bytes, reset again and wait for ATTN, 4 bytes
 	 * in a CS window. */
 	ret = hx_touch_reset(hxt);
@@ -1593,7 +1600,7 @@ static int hx_z2_gen1_bootload(struct hx_touch_data *hxt, const u8 *packet, size
 	for (i = 0; !ret && i < 3; i++)
 		ret = hx_z2_write(hxt, hbpp_check, sizeof(hbpp_check), false);
 	if (!ret)
-		ret = hx_z2_calload(hxt, 0x10009000, cal, cal_len);
+		ret = hx_z2_calload(hxt, hxt->cal_addr ? hxt->cal_addr : 0x10009000, cal, cal_len);
 	if (!ret)
 		ret = hx_z2_write(hxt, packet, len, true);
 	if (!ret)
@@ -1655,9 +1662,10 @@ static int hx_z2_gen1_boot(struct hx_touch_data *hxt, const u8 *packet, size_t l
 	dev_info(&hxt->spi->dev, "Z2: report d9 %16ph: x %d..%d y %d..%d\n", d9,
 		 hxt->metrics.left, hxt->metrics.right, hxt->metrics.top, hxt->metrics.bottom);
 
-	ret = hx_z2_write_report(hxt, 0x9d, (const u8 *)"\x01\x00\x00\x00\x00\x00\x00\x00", 8);
-	if (!ret)
-		ret = hx_z2_write_report(hxt, 0xbf, (const u8 *)"\x9d\x81\x09\x00", 4);
+	/* Scan start as iOS does it on the iPad 3's Z2F13 (Cascadia's mtlog trace):
+	 * report bf 9f 0b 0b 02, then af 00.  hx-touchd's 9d / bf 9d 81 09 00 is
+	 * another family's. */
+	ret = hx_z2_write_report(hxt, 0xbf, (const u8 *)"\x9f\x0b\x0b\x02", 4);
 	if (!ret)
 		ret = hx_z2_write_report(hxt, 0xaf, (const u8 *)"\x00", 1);
 	if (ret)
@@ -1881,6 +1889,7 @@ static int hx_touch_spi_probe(struct spi_device *spi)
                                         &hxt->firmware_name)) {
         /* A Z2 GEN_1 digitizer the kernel boots itself (no hx-touchd). */
         hxt->z2_gen1 = true;
+        of_property_read_u32(spi->dev.of_node, "apple,calibration-address", &hxt->cal_addr);
     }
 
     hxt->regu_hv = devm_regulator_get(&spi->dev, "hv");
