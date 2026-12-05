@@ -1698,10 +1698,20 @@ static int hx_z2_gen1_boot(struct hx_touch_data *hxt, const u8 *packet, size_t l
 		return ret;
 
 	mutex_lock(&hxt->mutex);
-	hxt->metrics.left = (s16)get_unaligned_le16(d9 + 8);
-	hxt->metrics.right = (s16)get_unaligned_le16(d9 + 12);
-	hxt->metrics.top = (s16)get_unaligned_le16(d9 + 14);
-	hxt->metrics.bottom = (s16)get_unaligned_le16(d9 + 10);
+	if (dlen == 8) {
+		/* Z2F13 (iPad 4): the panel size in 0.01 mm, x at [0], y at [4]
+		 * (99 39 00 00 cc 4c 00 00 = 147.45 x 196.60 mm); touches come in
+		 * the same units from 0. */
+		hxt->metrics.left = 0;
+		hxt->metrics.right = get_unaligned_le16(d9);
+		hxt->metrics.top = 0;
+		hxt->metrics.bottom = get_unaligned_le16(d9 + 4);
+	} else {
+		hxt->metrics.left = (s16)get_unaligned_le16(d9 + 8);
+		hxt->metrics.right = (s16)get_unaligned_le16(d9 + 12);
+		hxt->metrics.top = (s16)get_unaligned_le16(d9 + 14);
+		hxt->metrics.bottom = (s16)get_unaligned_le16(d9 + 10);
+	}
 	if (hxt->metrics.left == hxt->metrics.right) {
 		hxt->metrics.left = 0;
 		hxt->metrics.right = 10000;
