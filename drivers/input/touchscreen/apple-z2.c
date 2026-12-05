@@ -1555,6 +1555,36 @@ static int hx_z2_write_report(struct hx_touch_data *hxt, u8 rpt, const u8 *data,
 	return hx_z2_cmd(hxt, cmd, NULL);
 }
 
+/* MTSPIBootloader_Z2 register read: 1c 73, address, sum; the value comes
+ * back in the reply to a long ATN_ACK, 1a a1 18 e1 18 e1 18 e1, bytes 2..5. */
+static int hx_z2_regrd(struct hx_touch_data *hxt, u32 addr, u32 *val)
+{
+	static const u8 ack_long[] = { 0x1a, 0xa1, 0x18, 0xe1, 0x18, 0xe1, 0x18, 0xe1 };
+	u8 buf[8];
+	int ret;
+
+	put_unaligned_be16(0x1c73, buf);
+	hx_touch_hbpp_put32(buf + 2, addr);
+	put_unaligned_be16(hx_z2_sum(buf + 2, 4), buf + 6);
+	ret = hx_touch_boot_cmd(hxt, buf, sizeof(buf));
+	if (!ret)
+		ret = hx_touch_boot_cmd(hxt, ack_long, sizeof(ack_long));
+	if (ret)
+		return ret;
+	*val = get_unaligned_be16(hxt->rx_data + 2) |
+	       get_unaligned_be16(hxt->rx_data + 4) << 16;
+	return 0;
+}
+
+#define Z2_GEN1_VERSION_REG	0x10008ffc
+#define Z2_GEN1_VERSION_NOCAL	0x5a020028	/* iOS skips the register writes */
+#define Z2_GEN1_FLL_MVAL_ADDR	0x10001c04
+#define Z2_GEN1_FLL_MVAL	0x189c		/* "multi-touch,j1" personality */
+#define Z2_GEN1_EXECUTE_ADDR	0x10001800
+
+/* iOS 10.2.1 MTSPIBootloader_Z2::bootloadDevice() for multi-touch,j1:
+ * calibration, firmware, performCalibSeq(), execute; download mode is
+ * dropped after execute, then 40 ms. */
 static int hx_z2_gen1_bootload(struct hx_touch_data *hxt, const u8 *packet, size_t len,
 			       const u8 *cal, size_t cal_len)
 {
@@ -1564,14 +1594,15 @@ static int hx_z2_gen1_bootload(struct hx_touch_data *hxt, const u8 *packet, size
 	};
 	static const u8 enter[] = { 0x19, 0xc1 };
 	static const u8 start[] = { 0x1f, 0x01 };
-	static const u8 go[] = { 0x1d, 0x53, 0x34, 0x00, 0x10, 0x00,
-				 0x00, 0x01, 0x00, 0x00, 0x00, 0x45 };
+	static const u8 ack_cmd[] = { 0x1a, 0xa1 };
+	u8 go[12] = { 0x1d, 0x53 };
+	u32 version = 0;
 	int i, ret;
 
 	/* The Z2F13 bootloader (iPad 3, iPad 4) only enters HBPP with
 	 * enable_download asserted around reset and held through the load
 	 * (Project Cascadia, j1-a5x.md: driven high or left alone, it never
-	 * does).  hx-touchd's devices did not need it.  Released at READY. */
+	 * does).  hx-touchd's devices did not need it. */
 	if (hxt->gpiod_dl)
 		gpiod_direction_output(hxt->gpiod_dl, 1);
 
@@ -1603,23 +1634,44 @@ static int hx_z2_gen1_bootload(struct hx_touch_data *hxt, const u8 *packet, size
 		ret = hx_z2_calload(hxt, hxt->cal_addr ? hxt->cal_addr : 0x10009000, cal, cal_len);
 	if (!ret)
 		ret = hx_z2_write(hxt, packet, len, true);
-	if (!ret)
-		ret = hx_z2_regwr(hxt, 0x10003060, ~0u, 6099);
-	if (!ret)
-		ret = hx_z2_regwr(hxt, 0x1000305c, ~0u, 2);
-	if (!ret)
-		ret = hx_z2_regwr(hxt, 0x10003058, ~0u, 6);
-	if (!ret)
-		ret = hx_z2_regwr(hxt, 0x10003000, ~0u, 3);
-	if (!ret)
-		ret = hx_z2_regwr(hxt, 0x10003518, ~0u, 1);
-	if (!ret)
-		ret = hx_z2_write(hxt, start, sizeof(start), true);
-	if (!ret)
-		ret = hx_z2_write(hxt, go, sizeof(go), false);
 	if (ret)
 		return ret;
-	msleep(50);
+
+	/* performCalibSeq() */
+	ret = hx_z2_regrd(hxt, Z2_GEN1_VERSION_REG, &version);
+	if (ret)
+		return ret;
+	dev_info(&hxt->spi->dev, "Z2: version %08x\n", version);
+	if (version != Z2_GEN1_VERSION_NOCAL) {
+		ret = hx_z2_regwr(hxt, Z2_GEN1_FLL_MVAL_ADDR, 0x1fff, Z2_GEN1_FLL_MVAL);
+		if (!ret)
+			ret = hx_z2_regwr(hxt, 0x10001c08, 0x00ff0000, 0x00840000);
+		if (!ret)
+			ret = hx_z2_regwr(hxt, 0x1000300c, 0x85, 0x05);
+		if (!ret)
+			ret = hx_z2_regwr(hxt, 0x1000304c, ~0u, 0x20);
+		if (ret)
+			return ret;
+	}
+	ret = hx_z2_write(hxt, start, sizeof(start), false);
+	if (ret)
+		return ret;
+	msleep(65);
+	ret = hx_touch_boot_cmd(hxt, ack_cmd, sizeof(ack_cmd));
+	if (ret)
+		return ret;
+	dev_info(&hxt->spi->dev, "Z2: start ack %02x %02x\n", hxt->rx_data[0], hxt->rx_data[1]);
+
+	/* execute: 1d 53, address, 00 01 00 00, sum */
+	hx_touch_hbpp_put32(go + 2, Z2_GEN1_EXECUTE_ADDR);
+	go[7] = 0x01;
+	put_unaligned_be16(hx_z2_sum(go + 2, 8), go + 10);
+	ret = hx_z2_write(hxt, go, sizeof(go), false);
+	if (ret)
+		return ret;
+	if (hxt->gpiod_dl)
+		gpiod_direction_output(hxt->gpiod_dl, 0);
+	msleep(40);
 	return 0;
 }
 
