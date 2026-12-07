@@ -26,9 +26,10 @@
  *
  * Only what a first RAM boot needs is described: interrupt controller,
  * watchdog counter (the clocksource), iBoot's framebuffer and the USB gadget
- * (the console).  The second core stays off until its start-up has been
- * checked against the A6 family's power manager: the A5's PMGR core-start
- * registers come from its own driver (platsmp.c).
+ * (the console).  The second core starts as on the A6 (platsmp.c): iOS
+ * 10.2.1's AppleS5L8950XPerformanceController::enableCore, which the P103
+ * runs, writes the core mask to PMGR +0x1214 then +0x1220 (+0x1210 stops
+ * it), the A5's and A6's registers.
  *
  * Not run on a device yet.
  */
@@ -64,6 +65,15 @@
 			reg = <0x0 0x0>;
 			no-map;
 		};
+
+		/*
+		 * First page of DRAM: physical 0 aliases here when the second
+		 * core leaves reset (platsmp.c's trampoline), as on the A6.
+		 */
+		cpu_reset_page: cpu-reset@80000000 {
+			reg = <0x80000000 0x1000>;
+			no-map;
+		};
 	};
 
 	/*
@@ -97,6 +107,7 @@
 	cpus {
 		#address-cells = <1>;
 		#size-cells = <0>;
+		apple,cpu-reset-page = <&cpu_reset_page>;
 
 		/*
 		 * reg is the ADT's.  Linux matches it against MPIDR, which no
@@ -108,14 +119,14 @@
 			device_type = "cpu";
 			compatible = "apple,swift";
 			reg = <0x0>;
+			enable-method = "apple,pmgr-core";
 		};
 
-		/* Off: see the comment at the top of this file. */
 		cpu1: cpu@1 {
 			device_type = "cpu";
 			compatible = "apple,swift";
 			reg = <0x1>;
-			status = "disabled";
+			enable-method = "apple,pmgr-core";
 		};
 	};
 
@@ -156,12 +167,12 @@
 		};
 
 		/*
-		 * ADT /arm-io/pmgr: pmgr,s5l8955x, pmgr,s5l8950x.  Not the A5's
-		 * driver: nothing here claims "apple,s5l8940x-pmgr", so the second
-		 * core's start-up (platsmp.c) finds no PMGR and leaves it off.
+		 * ADT /arm-io/pmgr: pmgr,s5l8955x, pmgr,s5l8950x.  Kept disabled
+		 * so no generic driver gates boot-critical clocks; platsmp.c finds
+		 * it by the A6's compatible for the core start/stop registers.
 		 */
 		pmgr: power-management@f100000 {
-			compatible = "apple,s5l8955x-pmgr", "syscon";
+			compatible = "apple,s5l8955x-pmgr", "apple,s5l8950x-pmgr", "syscon";
 			reg = <0xf100000 0x7000>;
 			status = "disabled";
 		};
