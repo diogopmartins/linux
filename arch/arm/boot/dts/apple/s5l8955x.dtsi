@@ -136,6 +136,57 @@
 		clock-frequency = <24000000>;
 	};
 
+	/*
+	 * ADT /buttons, the same on P101, P102 and P103.  GPIOs there are
+	 * (port << 8) | pin, eight pins to a port, and its interrupts list
+	 * names the same flat numbers: menu 0, hold 1, volup 3, voldown
+	 * 0x104 = 12, ringerab 0x1902 = 202.  The ADT does not give the
+	 * level: active low is the iPad mini's, not seen on an iPad 4 yet.
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+		autorepeat;
+
+		home {
+			label = "Home";
+			gpios = <&gpio 0 1>;
+			linux,code = <172>;
+			debounce-interval = <20>;
+		};
+
+		hold {
+			label = "Hold";
+			gpios = <&gpio 1 1>;
+			linux,code = <116>;
+			debounce-interval = <20>;
+		};
+
+		volume-up {
+			label = "Volume Up";
+			gpios = <&gpio 3 1>;
+			linux,code = <115>;
+			debounce-interval = <20>;
+		};
+
+		volume-down {
+			label = "Volume Down";
+			gpios = <&gpio 12 1>;
+			linux,code = <114>;
+			debounce-interval = <20>;
+		};
+	};
+
+	gpio-keys-switch {
+		compatible = "gpio-keys";
+
+		side-switch {
+			label = "Side Switch";
+			gpios = <&gpio 202 1>;
+			linux,code = <113>;	/* KEY_MUTE, as on the iPad mini */
+			debounce-interval = <50>;
+		};
+	};
+
 	soc: soc@30000000 {
 		compatible = "simple-bus";
 		#address-cells = <1>;
