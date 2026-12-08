@@ -1780,18 +1780,30 @@ static void hx_touch_boot_work(struct work_struct *work)
 
 	if (hxt->z2_gen1) {
 		const struct firmware *mtcal = NULL;
+		const u8 *dtcal;
 		u8 *blank = NULL;
+		int dtlen = 0;
 
-		/* The unit's MtCl if a file carries it, else zeros: the firmware
-		 * starts, the touch positions may be off. */
-		firmware_request_nowarn(&mtcal, HXT_CALIBRATION_FW, dev);
+		/* The unit's MtCl: from the boot loader (m1n1 copies the ADT's
+		 * multi-touch-calibration), else a file, else zeros: the firmware
+		 * starts, the touches may be weak or off. */
+		dtcal = of_get_property(dev->of_node, "apple,z2-cal-blob", &dtlen);
+		if (dtcal && dtlen != Z2_GEN1_CAL_LEN) {
+			dev_err(dev, "Z2: apple,z2-cal-blob is %d bytes, not %u\n",
+				dtlen, Z2_GEN1_CAL_LEN);
+			dtcal = NULL;
+		}
+		if (dtcal)
+			dev_info(dev, "Z2: calibration from the boot loader\n");
+		else
+			firmware_request_nowarn(&mtcal, HXT_CALIBRATION_FW, dev);
 		if (mtcal && mtcal->size != Z2_GEN1_CAL_LEN) {
 			dev_err(dev, "%s is %zu bytes, not %u\n", HXT_CALIBRATION_FW,
 				mtcal->size, Z2_GEN1_CAL_LEN);
 			release_firmware(mtcal);
 			mtcal = NULL;
 		}
-		if (!mtcal) {
+		if (!dtcal && !mtcal) {
 			blank = kzalloc(Z2_GEN1_CAL_LEN, GFP_KERNEL);
 			if (!blank) {
 				ret = -ENOMEM;
@@ -1803,7 +1815,8 @@ static void hx_touch_boot_work(struct work_struct *work)
 		ret = hx_touch_power_on(hxt);
 		if (!ret) {
 			ret = hx_z2_gen1_boot(hxt, packet, len,
-					      mtcal ? mtcal->data : blank, Z2_GEN1_CAL_LEN);
+					      dtcal ?: mtcal ? mtcal->data : blank,
+					      Z2_GEN1_CAL_LEN);
 			if (ret)
 				hx_touch_power_off(hxt);
 		}
